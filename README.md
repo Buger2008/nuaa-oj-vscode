@@ -44,7 +44,7 @@ cd nuaa-oj-vscode
 npm install
 npm run compile
 npx vsce package --no-dependencies --allow-missing-repository
-code --install-extension nuaa-oj-1.10.39.vsix
+code --install-extension nuaa-oj-1.10.40.vsix
 ```
 
 也可以用 F5 调试：用 VS Code 打开本文件夹，按 `F5` 启动扩展开发宿主窗口。

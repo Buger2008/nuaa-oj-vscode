@@ -25,6 +25,54 @@ export class OjError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 10000;
 
+/**
+ * Keywords/patterns that the OJ front-end WAF has been observed to reject or
+ * delay even when they appear in harmless source code. Keeping the check in
+ * the API layer means both Submit and Cloud Test get the same clear message.
+ */
+const CODE_SECURITY_RULES: Array<{ name: string; re: RegExp; message: string }> = [
+  {
+    name: 'waitfor',
+    re: /waitfor/i,
+    message: '代码包含 waitfor，OJ 安全网关会把它误判为 SQL Server 的 WAITFOR DELAY，导致提交被拦截并表现为超时。请把变量改名（例如 firstCharSeen）后重试。',
+  },
+  {
+    name: 'union select',
+    re: /\bunion\b(?:\s+all\b)?(?:\s|\/\*[\s\S]*?\*\/|%[0-9a-f]{2}|\*+)+select\b/i,
+    message: '代码包含 union select 形式的 SQL 关键词，OJ 安全网关会拒绝该提交。请修改变量名或注释后重试。',
+  },
+  {
+    name: 'sleep(',
+    re: /\bsleep\s*\(/i,
+    message: '代码包含 sleep(...)，OJ 安全网关会按 SQL 延时函数拦截。请改名或改写后重试。',
+  },
+  {
+    name: 'exec(',
+    re: /\bexec\(/i,
+    message: '代码包含 exec(...)，OJ 安全网关会按 SQL 执行关键词拦截。请改名或改写后重试。',
+  },
+  {
+    name: '@@version',
+    re: /@@version/i,
+    message: '代码包含 @@version，OJ 安全网关会按数据库探测关键词拦截。请改名或删除后重试。',
+  },
+  {
+    name: 'or 1=1--',
+    re: /\bor\s+1\s*=\s*1\s*--/i,
+    message: '代码包含 or 1=1-- 形式的 SQL 注入片段，OJ 安全网关会拒绝该提交。请修改代码后重试。',
+  },
+];
+
+export function findCodeSecurityIssue(code: string): { name: string; message: string } | undefined {
+  const found = CODE_SECURITY_RULES.find((rule) => rule.re.test(code));
+  return found ? { name: found.name, message: found.message } : undefined;
+}
+
+function assertCodeSecurity(code: string): void {
+  const issue = findCodeSecurityIssue(code);
+  if (issue) throw new OjError(issue.message);
+}
+
 function causeChain(e: any): any[] {
   const list: any[] = [];
   let cur = e;
@@ -170,7 +218,16 @@ export class OjApi {
       }
     } catch (e: any) {
       if (e instanceof OjError) throw e;
-      throw connectionError(e, this.baseUrl, opts.timeoutMs ?? this.timeoutMs);
+      const err = connectionError(e, this.baseUrl, opts.timeoutMs ?? this.timeoutMs);
+      if (path.includes('/api/submit-problem') && /超时/.test(err.message)) {
+        throw new OjError(
+          '提交请求超时，OJ 安全网关可能拦截了代码中的 SQL 关键词。请检查 waitfor、union select、sleep(、exec(、@@version、or 1=1-- 等关键词；网络正常时可改名后重试。',
+          undefined,
+          undefined,
+          true,
+        );
+      }
+      throw err;
     }
 
     const text = await res.text();
@@ -178,6 +235,14 @@ export class OjApi {
     try {
       json = text ? JSON.parse(text) : {};
     } catch {
+      if (/访问禁止|Access Denied|Forbidden/i.test(text)) {
+        throw new OjError(
+          '请求被 OJ 安全网关拦截，代码中可能包含 SQL 关键词（如 waitfor、union select、sleep(、exec(、@@version、or 1=1--）。请修改后重试。',
+          res.status,
+          undefined,
+          false,
+        );
+      }
       if (!res.ok) {
         throw new OjError(`服务器返回异常响应（HTTP ${res.status}）。`, res.status, undefined, res.status >= 500);
       }
@@ -365,6 +430,7 @@ export class OjApi {
     gid?: number;
     isRemote?: boolean;
   }): Promise<Judge> {
+    assertCodeSecurity(params.code);
     return this.request('/api/submit-problem-judge', {
       method: 'POST',
       body: {
@@ -407,6 +473,7 @@ export class OjApi {
     mode?: string;
     isRemoteJudge?: boolean;
   }): Promise<string> {
+    assertCodeSecurity(params.code);
     return this.request('/api/submit-problem-test-judge', {
       method: 'POST',
       body: {
