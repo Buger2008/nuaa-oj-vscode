@@ -944,7 +944,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
  .refresh-btn{flex:0 0 34px;min-width:34px;align-self:center;margin:0 2px;padding:5px 0;border:1px solid var(--vscode-panel-border);border-radius:4px;background:transparent;color:var(--vscode-foreground);font-family:inherit;font-size:15px;line-height:1;cursor:pointer;}
  .refresh-btn:hover{background:rgba(127,127,127,.18);}
  .refresh-btn:disabled{opacity:.55;cursor:default;}
- .body{flex:1;overflow:auto;padding:8px 8px 30px;}
+ .body{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 8px 30px;}
  input.search{width:100%;box-sizing:border-box;padding:6px 8px;margin:2px 0 8px;border-radius:4px;border:1px solid var(--vscode-input-border,var(--vscode-panel-border));background:var(--vscode-input-background);color:var(--vscode-input-foreground);}
  .item{padding:5px 6px;border-radius:4px;cursor:pointer;display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden;}
  .item:hover{background:rgba(127,127,127,.14);}
@@ -992,9 +992,12 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
  .empty{padding:14px;color:var(--vscode-descriptionForeground);}
  .sech{font-weight:700;font-size:13px;margin:14px 0 6px;border-left:3px solid var(--vscode-focusBorder);padding-left:7px;}
  .hchart{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:6px 8px;margin-bottom:4px;}
- .filters{display:flex;gap:8px;align-items:center;margin:2px 0 8px;flex-wrap:wrap;}
+ .filters{display:flex;gap:8px;align-items:center;margin:2px 0 8px;flex-wrap:wrap;min-width:0;width:100%;box-sizing:border-box;}
+ .filters .search{min-width:0;}
  .filters select{font-family:inherit;font-size:12px;padding:3px 6px;border-radius:4px;background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border));}
  .filters label{display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;color:var(--vscode-descriptionForeground);}
+ .table-wrap{width:100%;overflow-x:auto;margin-bottom:4px;}
+ .table-wrap table{width:max-content;min-width:100%;}
  table{border-collapse:collapse;width:100%;font-size:12px;}
  th,td{border-bottom:1px solid var(--vscode-panel-border);padding:5px 4px;text-align:left;white-space:nowrap;}
  th{font-weight:600;}
@@ -1008,15 +1011,15 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
  .pg.active{background:#0a84ff;border-color:#0a84ff;color:#fff;font-weight:700;}
  .pg:disabled{opacity:.4;cursor:default;}
  .pgdots{padding:0 2px;color:var(--vscode-descriptionForeground);}
- .rchart{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:8px 10px;margin-bottom:8px;}
+ .rchart{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:8px 10px;margin-bottom:8px;overflow:hidden;}
  .rtip{position:fixed;z-index:99999;display:none;padding:4px 8px;border-radius:4px;font-size:12px;pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis;background:var(--vscode-editorHoverWidget-background,#252526);color:var(--vscode-editorHoverWidget-foreground,#fff);border:1px solid var(--vscode-panel-border);box-shadow:0 2px 8px rgba(0,0,0,.4);}
  .rlegend{font-size:11px;color:var(--vscode-descriptionForeground);margin-top:2px;}
- .rrow{display:flex;gap:6px;align-items:center;margin:3px 0;font-size:11.5px;}
- .rname{width:68px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--vscode-descriptionForeground);}
- .rbars{flex:1;display:flex;gap:6px;align-items:center;}
- .rbarwrap{flex:1;display:flex;align-items:center;gap:4px;}
- .rbar{height:9px;border-radius:4px;flex:none;}
- .rbarval{font-size:10px;color:var(--vscode-descriptionForeground);}
+ .rrow{display:flex;gap:6px;align-items:center;margin:3px 0;font-size:11.5px;min-width:0;}
+ .rname{width:76px;flex:0 0 76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--vscode-descriptionForeground);}
+ .rbars{flex:1;display:flex;gap:6px;align-items:center;min-width:0;}
+ .rbarwrap{flex:1;display:flex;align-items:center;gap:4px;min-width:0;}
+ .rbar{height:9px;border-radius:4px;flex:0 1 auto;min-width:2px;}
+ .rbarval{font-size:10px;color:var(--vscode-descriptionForeground);flex:none;min-width:24px;text-align:right;}
 </style></head><body>
 <div class="tabs">
  <button class="tab active" data-tab="home">首页</button>
@@ -1036,6 +1039,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
  let problemKeyword = '';
  let state = { loggedIn:false, user:null };
  const content = document.getElementById('content');
+ function appendTable(tbl){ const wrap=el('div','table-wrap'); wrap.appendChild(tbl); content.appendChild(wrap); }
  const el = (tag, cls, txt) => { const e=document.createElement(tag); if(cls) e.className=cls; if(txt!==undefined) e.textContent=txt; return e; };
  function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
  const rtip=document.createElement('div'); rtip.className='rtip'; document.body.appendChild(rtip);
@@ -1108,7 +1112,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
        tr.appendChild(el('td','',String(r.ac!=null?r.ac:'-')));
        tb.appendChild(tr);
      });
-     tbl.appendChild(tb); content.appendChild(tbl);
+     tbl.appendChild(tb); appendTable(tbl);
    } else { content.appendChild(el('div','empty','暂无数据')); }
    // 提交统计
    content.appendChild(secTitle('近 7 天提交统计'));
@@ -1365,7 +1369,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
         tr.appendChild(el('td','',r.submitTime?String(r.submitTime):''));
         tb.appendChild(tr);
       });
-      tbl.appendChild(tb); content.appendChild(tbl);
+      tbl.appendChild(tb); appendTable(tbl);
       content.appendChild(contestPageBar(sd,function(p){fireSub(p);}));
       return;
     }
@@ -1502,7 +1506,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
    const bA=el('button','tab'+(f.kind==='acm'?' active':''),'ACM'); const bO=el('button','tab'+(f.kind==='oi'?' active':''),'OI');
    bA.addEventListener('click',function(){ f.kind='acm'; f.page=1; fire(); });
    bO.addEventListener('click',function(){ f.kind='oi'; f.page=1; fire(); });
-   const inp=el('input','search'); inp.placeholder='搜索用户名/昵称/真名'; inp.value=f.search; inp.style.marginBottom='0'; inp.style.flex='1'; inp.style.width='auto';
+   const inp=el('input','search'); inp.placeholder='搜索用户/昵称'; inp.value=f.search; inp.style.marginBottom='0'; inp.style.flex='1'; inp.style.width='auto'; inp.style.minWidth='0';
    inp.addEventListener('keydown',function(e){ if(e.key==='Enter'){ f.search=inp.value.trim(); f.page=1; fire(); } });
    const sizeSel=document.createElement('select'); [15,30,50,100].forEach(function(n){ var o=document.createElement('option'); o.value=String(n); o.textContent=n+'条/页'; sizeSel.appendChild(o); }); sizeSel.value=String(f.size);
    sizeSel.addEventListener('change',function(){ f.size=Number(sizeSel.value); f.page=1; fire(); });
@@ -1540,7 +1544,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
      tr.appendChild(el('td','',r.signature||''));
      tb.appendChild(tr);
    });
-   tbl.appendChild(tb); content.appendChild(tbl);
+   tbl.appendChild(tb); appendTable(tbl);
    const total=Number(data.total)||0; const size=Number(data.size)||f.size; const pages=Math.max(1,Number(data.pages)||Math.ceil(total/size)||1); const cur=Math.min(Math.max(1,Number(data.page)||1),pages);
    function go(p){ f.page=p; fire(); }
    function mk(label,page,dis,act){ const b=el('button','pg'+(act?' active':''),label); if(dis)b.disabled=true; else b.addEventListener('click',function(){ go(page); }); return b; }
@@ -1592,7 +1596,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
      tr.appendChild(el('td','',r.submitTime||''));
      tb.appendChild(tr);
    });
-   tbl.appendChild(tb); content.appendChild(tbl);
+   tbl.appendChild(tb); appendTable(tbl);
    const total=Number(data.total)||0; const size=Number(data.size)||f.size; const pages=Math.max(1,Number(data.pages)||Math.ceil(total/size)||1); const cur=Math.min(Math.max(1,Number(data.page)||1),pages);
    function go(p){ f.page=p; fire(); }
    function mk(l,page,dis,act){ const b=el('button','pg'+(act?' active':''),l); if(dis)b.disabled=true; else b.addEventListener('click',function(){go(page);}); return b; }
@@ -1643,7 +1647,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
      tr.appendChild(el('td','',r.submitTime? new Date(r.submitTime).toLocaleString():''));
      tb.appendChild(tr);
    });
-   tbl.appendChild(tb); content.appendChild(tbl);
+   tbl.appendChild(tb); appendTable(tbl);
 
    const total=Number(data.total)||0;
    const size=Number(data.size)||f.size;
