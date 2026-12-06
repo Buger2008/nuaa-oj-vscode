@@ -494,21 +494,27 @@ export class NuaaOjService implements ProblemPanelHost {
         async (progress, token) => {
           token.onCancellationRequested(() => { cancelled = true; });
           progress.report({ message: `扫描 ${dirs.length} 个本地题目文件夹…` });
-          const names = dirs.map((d) => d.name);
-          const displayToPid = await this.lookupProblemIds(names, token, progress);
+          const contestRe = /^contest-(\d+)-(.+)$/;
+          const plainDirs = dirs.filter((d) => !contestRe.test(d.name));
+          const contestDirs = dirs.filter((d) => contestRe.test(d.name));
+          const acceptedNames = new Set<string>();
+
+          // Ordinary problem folders: resolve display id -> pid through the global problem list.
+          const displayToPid = plainDirs.length
+            ? await this.lookupProblemIds(plainDirs.map((d) => d.name), token, progress)
+            : new Map<string, number>();
           if (token.isCancellationRequested) return [];
           const matched: Array<{ name: string; pid: number }> = [];
-          for (const d of dirs) {
+          for (const d of plainDirs) {
             const pid = this.matchDisplayId(displayToPid, d.name);
             if (pid !== undefined) matched.push({ name: d.name, pid });
           }
-          if (!matched.length) return [];
           const pids = Array.from(new Set(matched.map((m) => m.pid).filter((n) => Number.isFinite(n) && n > 0)));
-          const acSet = new Set<number>();
           const chunks: number[][] = [];
           for (let i = 0; i < pids.length; i += 300) chunks.push(pids.slice(i, i + 300));
+          const acSet = new Set<number>();
           let cursor = 0;
-          progress.report({ message: `检查 ${pids.length} 道题目的通过状态…` });
+          progress.report({ message: `检查 ${pids.length + contestDirs.length} 道题目的通过状态…` });
           const worker = async () => {
             while (true) {
               if (token.isCancellationRequested) return;
@@ -523,8 +529,54 @@ export class NuaaOjService implements ProblemPanelHost {
             }
           };
           await Promise.all(Array.from({ length: Math.min(6, chunks.length) }, () => worker()));
+          for (const m of matched) {
+            if (acSet.has(m.pid)) acceptedNames.add(m.name);
+          }
+
+          // Contest folders are named contest-<cid>-<displayId>; their pid and AC status
+          // must be resolved per contest, because display ids are scoped to each contest.
+          const byCid = new Map<number, Array<{ name: string; displayId: string }>>();
+          for (const d of contestDirs) {
+            const m = contestRe.exec(d.name);
+            if (!m) continue;
+            const cid = Number(m[1]);
+            const displayId = m[2];
+            if (!Number.isFinite(cid) || cid <= 0 || !displayId) continue;
+            const list = byCid.get(cid) || [];
+            list.push({ name: d.name, displayId });
+            byCid.set(cid, list);
+          }
+          for (const [cid, folders] of byCid) {
+            if (token.isCancellationRequested) return [];
+            progress.report({ message: `检查比赛 ${cid} 的通过状态…` });
+            try {
+              const problems = await this.auth.api.getContestProblems(cid, true);
+              const displayToPid = new Map<string, number>();
+              for (const p of problems || []) {
+                const did = String((p as any).displayId ?? '');
+                const pid = Number((p as any).pid);
+                if (did && Number.isFinite(pid) && pid > 0) displayToPid.set(did, pid);
+              }
+              const contestPids = Array.from(new Set(displayToPid.values()));
+              const contestAc = new Set<number>();
+              for (let i = 0; i < contestPids.length; i += 300) {
+                const st = await this.auth.api.getUserProblemStatus(contestPids.slice(i, i + 300), true, cid, undefined, true);
+                for (const k of Object.keys(st || {})) {
+                  const v: any = (st as any)[k];
+                  const s = v && typeof v === 'object' ? v.status : v;
+                  if (Number(s) === 0) contestAc.add(Number(k));
+                }
+              }
+              for (const f of folders) {
+                const pid = displayToPid.get(f.displayId);
+                if (pid !== undefined && contestAc.has(pid)) acceptedNames.add(f.name);
+              }
+            } catch {
+              // Contest not accessible / removed / no permission: leave its local folders alone.
+            }
+          }
           if (token.isCancellationRequested) return [];
-          return matched.filter((m) => acSet.has(m.pid)).map((m) => path.join(root, m.name));
+          return Array.from(acceptedNames).map((name) => path.join(root, name));
         },
       );
       if (cancelled) {
