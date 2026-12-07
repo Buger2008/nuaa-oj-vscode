@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import { baseTempDir } from './tempDir';
 import * as path from 'path';
-import { Sample } from './samples';
+import { FilePackInfo, FilePackSample, Sample, base64ToBytes } from './samples';
 
 export type CaseStatus = 'AC' | 'WA' | 'PE' | 'RE' | 'TLE' | 'CE' | 'OK';
 
@@ -54,7 +54,7 @@ interface ProcResult {
 function runProcess(
   command: string,
   args: string[],
-  opts: { cwd: string; stdin?: string; timeoutMs: number },
+  opts: { cwd: string; stdin?: string | Uint8Array; timeoutMs: number },
 ): Promise<ProcResult> {
   return new Promise((resolve) => {
     const start = Date.now();
@@ -280,6 +280,121 @@ export function isLocallyRunnable(language: string, sourcePath: string): boolean
   );
 }
 
+function packSafePath(name: string): string {
+  const parts = String(name || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((p) => p && p !== '.' && p !== '..');
+  return parts.length ? path.join(...parts) : 'input.txt';
+}
+
+function packText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function packPreview(bytes: Uint8Array): string {
+  const text = packText(bytes);
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return `<${bytes.length} bytes>`;
+  return text.length > 4000 ? text.slice(0, 4000) + '…' : text;
+}
+
+function formatPackFiles(files: Record<string, Uint8Array>): string {
+  const names = Object.keys(files);
+  if (!names.length) return '无';
+  return names.map((name) => `--- ${name} ---\n${packPreview(files[name])}`).join('\n');
+}
+
+function comparePackFile(expectedB64: string | undefined, actual: Uint8Array, mode: string | undefined): CaseStatus {
+  if (expectedB64 === undefined) return 'OK';
+  const expected = base64ToBytes(expectedB64);
+  if (mode === 'bytes') {
+    if (expected.length !== actual.length) return 'WA';
+    for (let i = 0; i < expected.length; i++) if (expected[i] !== actual[i]) return 'WA';
+    return 'AC';
+  }
+  const e = packText(expected).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const a = packText(actual).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (e === a) return 'AC';
+  if (e.replace(/\s+/g, '') === a.replace(/\s+/g, '')) return 'PE';
+  return 'WA';
+}
+
+async function runFilePackSample(
+  sample: FilePackSample,
+  index: number,
+  sampleDir: string,
+  plan: Plan,
+  sourcePath: string,
+  outDir: string,
+  timeLimitMs: number,
+  extraMs: number,
+  onProgress?: (msg: string) => void,
+  total = 0,
+): Promise<CaseResult> {
+  onProgress?.(`运行文件包样例 ${index}/${total} …`);
+  await fs.promises.mkdir(sampleDir, { recursive: true });
+  const inputBytes: Record<string, Uint8Array> = {};
+  for (const [name, b64] of Object.entries(sample.inputs || {})) {
+    const bytes = base64ToBytes(b64);
+    const target = path.join(sampleDir, packSafePath(name));
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    await fs.promises.writeFile(target, bytes);
+    inputBytes[name] = bytes;
+  }
+
+  const outputs = (sample.outputs && sample.outputs.length ? sample.outputs : Object.keys(sample.expected || {})).filter(Boolean);
+  for (const name of outputs) {
+    try {
+      await fs.promises.rm(path.join(sampleDir, packSafePath(name)), { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const { command, args } = plan.run(sourcePath, outDir);
+  const stdin = sample.stdin ? base64ToBytes(sample.stdin) : undefined;
+  const r = await runProcess(command, args, { cwd: sampleDir, stdin, timeoutMs: timeLimitMs + extraMs });
+
+  const actualFiles: Record<string, Uint8Array> = {};
+  for (const name of outputs) {
+    try {
+      actualFiles[name] = await fs.promises.readFile(path.join(sampleDir, packSafePath(name)));
+    } catch {
+      actualFiles[name] = new Uint8Array();
+    }
+  }
+  const expectedFiles: Record<string, Uint8Array> = {};
+  for (const [name, b64] of Object.entries(sample.expected || {})) expectedFiles[name] = base64ToBytes(b64);
+
+  let status: CaseStatus;
+  if (r.spawnError) status = 'RE';
+  else if (r.timedOut) status = 'TLE';
+  else if (r.code !== 0) status = 'RE';
+  else {
+    const statuses = outputs.map((name) => comparePackFile(sample.expected?.[name], actualFiles[name] || new Uint8Array(), sample.compare?.[name]));
+    if (statuses.some((s) => s === 'WA')) status = 'WA';
+    else if (statuses.some((s) => s === 'PE')) status = 'PE';
+    else if (!outputs.length || !sample.expected || !Object.keys(sample.expected).length) status = 'OK';
+    else status = 'AC';
+  }
+
+  const stdinText = sample.stdin ? packPreview(base64ToBytes(sample.stdin)) : '';
+  const inputText = [stdinText ? `--- stdin ---\n${stdinText}` : '', formatPackFiles(inputBytes)].filter(Boolean).join('\n');
+  return {
+    index,
+    input: inputText || '（无输入文件）',
+    expected: formatPackFiles(expectedFiles),
+    actual: formatPackFiles(actualFiles),
+    stderr: r.spawnError ? `${r.spawnError}\n${r.stderr}` : r.stderr,
+    status,
+    timeMs: r.timeMs,
+  };
+}
+
 export async function runSamples(
   sourcePath: string,
   language: string,
@@ -288,6 +403,7 @@ export async function runSamples(
   cfg: RunnerConfig,
   onProgress?: (msg: string) => void,
   fileIO?: { readFileName: string; writeFileName: string },
+  filePack?: FilePackInfo,
 ): Promise<RunResult> {
   const isWindows = process.platform === 'win32';
   const srcExt = path.extname(sourcePath).toLowerCase();
@@ -339,6 +455,26 @@ export async function runSamples(
     }
 
     const cases: CaseResult[] = [];
+    if (filePack && filePack.samples.length) {
+      for (let i = 0; i < filePack.samples.length; i++) {
+        const sampleDir = path.join(workRoot, `case-${i + 1}`);
+        cases.push(
+          await runFilePackSample(
+            filePack.samples[i],
+            i + 1,
+            sampleDir,
+            plan,
+            sourcePath,
+            outDir,
+            timeLimitMs,
+            extra,
+            onProgress,
+            filePack.samples.length,
+          ),
+        );
+      }
+      return { ok: cases.every((c) => c.status === 'AC' || c.status === 'OK'), language, cases, totalTimeMs: Date.now() - totalStart };
+    }
     for (let i = 0; i < samples.length; i++) {
       const sample = samples[i];
       onProgress?.(`运行样例 ${i + 1}/${samples.length} …`);

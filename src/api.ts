@@ -9,6 +9,7 @@ import {
   TrainingInfo,
   UserInfo,
 } from './types';
+import type { FilePackInfo } from './samples';
 
 export class OjError extends Error {
   constructor(
@@ -378,6 +379,25 @@ export class OjApi {
     return this.request('/api/get-contest-problem-details', { query: { cid, displayId, isContainsContestEndJudge } });
   }
 
+  /** New HOJ file-pack problems: named input/output files instead of stdin/stdout. */
+  async getFilePackSamples(params: {
+    pid: number;
+    version?: string | null;
+    cid?: number;
+    tid?: number;
+    gid?: number;
+  }): Promise<FilePackInfo> {
+    return this.request('/api/file-pack/samples', {
+      query: {
+        pid: params.pid,
+        version: params.version ?? undefined,
+        cid: params.cid ?? undefined,
+        tid: params.tid ?? undefined,
+        gid: params.gid ?? undefined,
+      },
+    });
+  }
+
   async getContestAnnouncements(cid: number, currentPage = 1, limit = 20): Promise<Paged<any>> {
     return this.request('/api/get-contest-announcement', { query: { cid, currentPage, limit } });
   }
@@ -472,6 +492,8 @@ export class OjApi {
     cid?: number;
     mode?: string;
     isRemoteJudge?: boolean;
+    filePackSample?: string;
+    filePackInput?: string;
   }): Promise<string> {
     assertCodeSecurity(params.code);
     return this.request('/api/submit-problem-test-judge', {
@@ -486,6 +508,8 @@ export class OjApi {
         expectedOutput: params.expectedOutput ?? '',
         mode: params.mode ?? '',
         isRemoteJudge: params.isRemoteJudge ?? false,
+        ...(params.filePackSample ? { filePackSample: params.filePackSample } : {}),
+        ...(params.filePackInput !== undefined ? { filePackInput: params.filePackInput } : {}),
       },
     });
   }

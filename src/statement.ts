@@ -83,6 +83,14 @@ export function renderProblemHtml(
        </div>`
     : '';
 
+  const filePackBanner = ctx.filePack
+    ? `<div class="banner warn">
+         <strong>该题为文件包题：</strong>程序需要读取题目给出的多个输入文件，并写出指定的输出文件（不是 stdin/stdout）。
+         下方是官方公开样例，本地/云端测试会逐个样例把输入文件写入工作目录，并逐个比较输出文件。
+         ${ctx.filePack.fileLimit ? `单文件限制约 ${Math.round(ctx.filePack.fileLimit / 1024 / 1024)} MB。` : ''}
+       </div>`
+    : '';
+
   const sectionDefs: Array<[string, string, string | undefined]> = [
     ['description', '题目描述', p.description],
     ['input', '输入格式', p.input],
@@ -213,6 +221,7 @@ export function renderProblemHtml(
 </div>
 ${forbiddenBanner}
 ${fileIoBanner}
+${filePackBanner}
 ${bodyHtml}
 <section class="md">
   <h3>样例</h3>

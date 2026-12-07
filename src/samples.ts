@@ -3,6 +3,87 @@ export interface Sample {
   output: string;
 }
 
+/** HOJ file-pack sample. File contents and stdin are base64-encoded. */
+export interface FilePackSample {
+  sampleId: string;
+  inputs: Record<string, string>;
+  stdin?: string;
+  expected?: Record<string, string>;
+  outputs?: string[];
+  compare?: Record<string, string>;
+  useSampleOracle?: boolean;
+}
+
+export interface FilePackInfo {
+  version?: string;
+  samples: FilePackSample[];
+  fileLimit?: number;
+}
+
+/** Decode base64 in both the VS Code extension host and the Web extension host. */
+export function base64ToBytes(b64: string | undefined | null): Uint8Array {
+  const s = String(b64 || '');
+  const g: any = globalThis as any;
+  try {
+    if (g.Buffer) return Uint8Array.from(g.Buffer.from(s, 'base64'));
+    if (typeof atob === 'function') {
+      const bin = atob(s);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+  } catch {
+    /* fall through */
+  }
+  return new Uint8Array();
+}
+
+export function base64ToText(b64: string | undefined | null): string {
+  try {
+    return new TextDecoder().decode(base64ToBytes(b64));
+  } catch {
+    return '';
+  }
+}
+
+function previewBytes(bytes: Uint8Array): string {
+  let text = '';
+  try {
+    text = new TextDecoder().decode(bytes);
+  } catch {
+    return `<${bytes.length} bytes>`;
+  }
+  // Keep binary/odd payloads readable and bounded in the statement and test result.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return `<${bytes.length} bytes>`;
+  return text.length > 4000 ? text.slice(0, 4000) + '…' : text;
+}
+
+/** Format a map of {name: base64 | {base64,size}} for display in test results. */
+export function formatBase64Files(files: Record<string, any> | undefined, title = ''): string {
+  if (!files || !Object.keys(files).length) return title ? `${title}：无` : '无';
+  return Object.keys(files)
+    .map((name) => {
+      const value = files[name];
+      const b64 = typeof value === 'string' ? value : value?.base64;
+      const bytes = base64ToBytes(b64);
+      return `--- ${name} ---\n${previewBytes(bytes)}`;
+    })
+    .join('\n');
+}
+
+function fileListText(files: Record<string, string> | undefined, title: string): string {
+  return formatBase64Files(files, title);
+}
+
+/** Convert a file-pack sample into the simple Sample shape used by the existing UI. */
+export function filePackSampleToSample(sample: FilePackSample): Sample {
+  const input = fileListText(sample.inputs, '输入文件');
+  const expected = sample.expected && Object.keys(sample.expected).length
+    ? fileListText(sample.expected, '预期输出文件')
+    : '预期输出：无（只运行程序，不判定）';
+  return { input, output: expected };
+}
+
 function decodeEntities(s: string): string {
   return s
     .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => safeFromCodePoint(parseInt(h, 16)))

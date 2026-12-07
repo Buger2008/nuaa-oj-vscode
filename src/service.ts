@@ -33,6 +33,7 @@ import { ProblemPanel, ProblemPanelHost } from './problemPanel';
 import { InitialState } from './statement';
 import { CaseResult, CaseStatus, RunResult, RunnerConfig, isLocallyRunnable, runSamples } from './runner';
 import { statusMeta } from './status';
+import { base64ToText, filePackSampleToSample, formatBase64Files } from './samples';
 
 export interface ParsedTarget {
   kind: 'problem' | 'training' | 'contest';
@@ -809,14 +810,45 @@ export class NuaaOjService implements ProblemPanelHost {
     return this.fetchDetail({ kind: ctx.kind, displayId: ctx.displayId, tid: ctx.tid, cid: ctx.cid });
   }
 
+  /** File-pack metadata is not persisted; re-fetch it when a saved workspace is tested. */
+  private async hydrateFilePack(ctx: ProblemContext): Promise<void> {
+    if (ctx.filePack || !ctx.filePackEnabled) return;
+    try {
+      const detail = await this.fetchDetailFor(ctx);
+      if (detail.filePack) {
+        ctx.filePack = detail.filePack;
+        ctx.samples = detail.filePack.samples.map(filePackSampleToSample);
+      }
+    } catch (e: any) {
+      this.output.appendLine(`[file-pack] 重新获取样例失败：${e?.message ?? e}`);
+    }
+  }
+
   private async fetchDetail(target: ParsedTarget): Promise<ProblemDetail> {
+    let detail: ProblemDetail;
     if (target.kind === 'contest' && target.cid) {
-      return this.auth.api.getContestProblemDetail(target.cid, target.displayId, true);
+      detail = await this.auth.api.getContestProblemDetail(target.cid, target.displayId, true);
+    } else if (target.kind === 'training' && target.tid) {
+      detail = await this.auth.api.getTrainingProblemDetail(target.displayId, target.tid);
+    } else {
+      detail = await this.auth.api.getProblemDetail(target.displayId);
     }
-    if (target.kind === 'training' && target.tid) {
-      return this.auth.api.getTrainingProblemDetail(target.displayId, target.tid);
+
+    const p: any = detail?.problem;
+    if (p?.filePackEnabled) {
+      try {
+        detail.filePack = await this.auth.api.getFilePackSamples({
+          pid: p.id,
+          version: p.filePackVersion,
+          cid: target.cid,
+          tid: target.tid,
+        });
+      } catch (e: any) {
+        // Keep the problem usable even if the sample endpoint is temporarily unavailable.
+        this.output.appendLine(`[file-pack] 获取文件包样例失败：${e?.message ?? e}`);
+      }
     }
-    return this.auth.api.getProblemDetail(target.displayId);
+    return detail;
   }
 
   /**
@@ -1119,6 +1151,7 @@ export class NuaaOjService implements ProblemPanelHost {
     // applies the matching -std / -O2, else fall back to the file extension's language.
     const extLang = extensionToLanguage(path.extname(fileUri.fsPath).toLowerCase()) || ctx.language || '';
     const language = submissionLanguage(ctx, fileUri.fsPath) || extLang;
+    await this.hydrateFilePack(ctx);
     if (ctx.isFileIO && !ctx.samples.length) {
       return {
         ok: false,
@@ -1127,6 +1160,15 @@ export class NuaaOjService implements ProblemPanelHost {
         totalTimeMs: 0,
         skipped:
           '该题为文件 IO 题且没有样例（如二进制文件题）：本地/在线调试都无法构造官方数据文件，请直接“提交代码”由云端用官方文件评测。',
+      };
+    }
+    if (ctx.filePack && !ctx.filePack.samples.length) {
+      return {
+        ok: false,
+        language,
+        cases: [],
+        totalTimeMs: 0,
+        skipped: '该题为文件包题，但没有公开样例，请直接“提交代码”由云端用官方数据包评测。',
       };
     }
     if (!isLocallyRunnable(language, fileUri.fsPath)) {
@@ -1146,6 +1188,7 @@ export class NuaaOjService implements ProblemPanelHost {
       await this.runnerConfig(),
       (m) => this.output.appendLine(`[test] ${m}`),
       fileIOopt,
+      ctx.filePack,
     );
     // A blank expected output means "no expected output" → label a clean run as OK, not WA.
     for (const c of result.cases) {
@@ -1171,7 +1214,20 @@ export class NuaaOjService implements ProblemPanelHost {
     const fileLang = extensionToLanguage(path.extname(fileUri.fsPath).toLowerCase());
     const language = submissionLanguage(ctx, fileUri.fsPath) || ctx.language || fileLang || '';
     if (!language) return { ok: false, language: '', cases: [], totalTimeMs: 0, skipped: '无法判断语言。' };
+    await this.hydrateFilePack(ctx);
     const isCustom = customInput !== undefined;
+    if (ctx.filePack) {
+      if (isCustom) {
+        return {
+          ok: false,
+          language,
+          cases: [],
+          totalTimeMs: 0,
+          skipped: '文件包题目不支持自定义输入，请使用“云端样例”或直接提交代码。',
+        };
+      }
+      return this.runFilePackCloudTest(ctx, language, code, onProgress);
+    }
     if (ctx.isFileIO && !isCustom && !ctx.samples.length) {
       return {
         ok: false,
@@ -1311,6 +1367,147 @@ export class NuaaOjService implements ProblemPanelHost {
       cloud: true,
     };
     this.recordTest(ctx, isCustom ? '云端自定义' : '云端样例', result);
+    return result;
+  }
+
+  /** Cloud test for new HOJ file-pack problems (named input/output files). */
+  private async runFilePackCloudTest(
+    ctx: ProblemContext,
+    language: string,
+    code: string,
+    onProgress?: (text: string) => void,
+  ): Promise<RunResult> {
+    const pack = ctx.filePack!;
+    if (!pack.samples.length) {
+      return { ok: false, language, cases: [], totalTimeMs: 0, skipped: '该题为文件包题，但没有公开样例，请直接提交评测。' };
+    }
+    const interval = Math.max(0, vscode.workspace.getConfiguration('nuaaOj').get<number>('cloudTest.intervalMs', 5500));
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const cases: CaseResult[] = [];
+    const start = Date.now();
+    let lastSubmit = 0;
+
+    const submitWithRetry = async (sample: any): Promise<string> => {
+      const payload = {
+        inputs: sample.inputs || {},
+        expected: sample.expected || {},
+        compare: sample.compare || {},
+        ...(sample.stdin ? { stdin: sample.stdin } : {}),
+      };
+      let waited = 0;
+      for (;;) {
+        try {
+          return await this.auth.api.submitTestJudge({
+            pid: ctx.pid,
+            language,
+            code,
+            userInput: '\n',
+            expectedOutput: '',
+            type: ctx.kind === 'contest' ? 'contest' : 'public',
+            cid: ctx.kind === 'contest' ? ctx.cid : undefined,
+            isRemoteJudge: false,
+            filePackSample: sample.sampleId,
+            filePackInput: JSON.stringify(payload),
+          });
+        } catch (e: any) {
+          const msg = e instanceof OjError ? e.message : String(e?.message ?? e);
+          if (/频繁|稍后|too (many|often)|rate/i.test(msg) && waited < 20000) {
+            onProgress?.(`在线调试限流，等待重试…（已等 ${Math.round(waited / 1000)}s）`);
+            await sleep(1500);
+            waited += 1500;
+            continue;
+          }
+          throw e;
+        }
+      }
+    };
+
+    for (let i = 0; i < pack.samples.length; i++) {
+      const sample = pack.samples[i];
+      const display = filePackSampleToSample(sample);
+      if (i > 0 && interval > 0) {
+        let left = interval - (Date.now() - lastSubmit);
+        while (left > 0) {
+          onProgress?.(`样例 ${i + 1}/${pack.samples.length}：等待限流冷却 ${Math.ceil(left / 1000)}s…`);
+          const step = Math.min(500, left);
+          await sleep(step);
+          left -= step;
+        }
+      }
+      onProgress?.(`文件包样例 ${i + 1}/${pack.samples.length}：提交云端在线调试…`);
+      let key: string;
+      try {
+        key = await submitWithRetry(sample);
+        lastSubmit = Date.now();
+      } catch (e: any) {
+        const msg = e instanceof OjError ? e.message : String(e?.message ?? e);
+        cases.push({ index: i + 1, input: display.input, expected: display.output, actual: '', stderr: `提交失败：${msg}`, status: 'RE', timeMs: 0 });
+        lastSubmit = Date.now();
+        continue;
+      }
+
+      onProgress?.(`文件包样例 ${i + 1}/${pack.samples.length}：云端评测中…`);
+      let vo: any;
+      const t0 = Date.now();
+      while (Date.now() - t0 < 40000) {
+        await sleep(500);
+        try {
+          vo = await this.auth.api.getTestJudgeResult(key);
+        } catch (e: any) {
+          vo = { status: 4, stderr: e?.message ?? String(e) };
+          break;
+        }
+        if (vo && vo.status !== 5 && vo.status != null) break;
+      }
+      if (!vo || vo.status === 5 || vo.status == null) {
+        cases.push({ index: i + 1, input: display.input, expected: display.output, actual: '', stderr: '云端评测超时。', status: 'RE', timeMs: 0 });
+        continue;
+      }
+
+      let packOut: any = {};
+      try {
+        packOut = typeof vo.filePackOutput === 'string' ? JSON.parse(vo.filePackOutput) : vo.filePackOutput || {};
+      } catch {
+        packOut = {};
+      }
+      const artifacts = packOut.artifacts || {};
+      const namedArtifacts = Object.fromEntries(Object.entries(artifacts).filter(([name]) => !name.startsWith('$')));
+      const stderrArtifact: any = artifacts.$stderr;
+      const st = Number(vo.status);
+      const map: Record<number, CaseStatus> = {
+        0: 'AC',
+        [-1]: 'WA',
+        [-3]: 'WA',
+        [-2]: 'CE',
+        1: 'TLE',
+        2: 'RE',
+        3: 'RE',
+        4: 'RE',
+        8: 'WA',
+      };
+      let caseStatus: CaseStatus = map[st] || 'RE';
+      const hasExpected = Object.keys(packOut.expected || sample.expected || {}).length > 0;
+      if (st === 0 && (!hasExpected || packOut.compared === false)) caseStatus = 'OK';
+      const stderrText = stderrArtifact?.base64 ? base64ToText(stderrArtifact.base64) : '';
+      cases.push({
+        index: i + 1,
+        input: display.input,
+        expected: formatBase64Files(packOut.expected || sample.expected),
+        actual: formatBase64Files(Object.keys(namedArtifacts).length ? namedArtifacts : artifacts),
+        stderr: stderrText || vo.stderr || '',
+        status: caseStatus,
+        timeMs: Number(vo.time ?? packOut.time) || 0,
+      });
+    }
+
+    const result: RunResult = {
+      ok: cases.every((c) => c.status === 'AC' || c.status === 'OK'),
+      language,
+      cases,
+      totalTimeMs: Date.now() - start,
+      cloud: true,
+    };
+    this.recordTest(ctx, '云端文件包样例', result);
     return result;
   }
 
@@ -1527,6 +1724,8 @@ export class NuaaOjService implements ProblemPanelHost {
       panel.ctx.isFileIO = fresh.isFileIO;
       panel.ctx.ioReadFileName = fresh.ioReadFileName;
       panel.ctx.ioWriteFileName = fresh.ioWriteFileName;
+      panel.ctx.filePack = fresh.filePack;
+      panel.ctx.filePackEnabled = fresh.filePackEnabled;
       const folder = problemFolderUri(panel.ctx);
       if (folder) await saveContext(folder, panel.ctx);
       await panel.render();
