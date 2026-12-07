@@ -5,6 +5,7 @@ import { ProblemContext, languageToExtension } from './context';
 import { RunResult } from './runner';
 import { InitialState, renderProblemHtml } from './statement';
 import type { FilePackSample } from './samples';
+import { filePackSampleToSample } from './samples';
 
 export interface ProblemPanelHost {
   runTest(ctx: ProblemContext): Promise<RunResult>;
@@ -67,6 +68,15 @@ export class ProblemPanel {
     extensionUri: vscode.Uri,
     reveal = true,
   ): Promise<ProblemPanel> {
+    // Contexts loaded from older .nuaa-oj.json files may not have the file-pack flag.
+    // Always merge the freshly fetched detail into the context before rendering.
+    if (detail?.filePack) {
+      ctx.filePack = detail.filePack;
+      ctx.filePackEnabled = true;
+      ctx.samples = detail.filePack.samples.map(filePackSampleToSample);
+    } else if ((detail?.problem as any)?.filePackEnabled) {
+      ctx.filePackEnabled = true;
+    }
     const key = ProblemPanel.key(ctx);
     let existing = ProblemPanel.current.get(key);
     if (existing && existing.isDisposed) {
