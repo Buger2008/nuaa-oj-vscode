@@ -34,6 +34,7 @@ import { InitialState } from './statement';
 import { CaseResult, CaseStatus, RunResult, RunnerConfig, isLocallyRunnable, runSamples } from './runner';
 import { statusMeta } from './status';
 import { base64ToText, filePackSampleToSample, formatBase64Files } from './samples';
+import type { FilePackSample } from './samples';
 
 export interface ParsedTarget {
   kind: 'problem' | 'training' | 'contest';
@@ -1204,7 +1205,12 @@ export class NuaaOjService implements ProblemPanelHost {
    * - Without `customInput`: runs all problem samples sequentially (rate-limited ~5s each, auto-retry).
    * - With `customInput`: runs only that custom input (single case, no expected output check).
    */
-  async runCloudTest(ctx: ProblemContext, onProgress?: (text: string) => void, customInput?: string): Promise<RunResult> {
+  async runCloudTest(
+    ctx: ProblemContext,
+    onProgress?: (text: string) => void,
+    customInput?: string,
+    customFilePack?: FilePackSample,
+  ): Promise<RunResult> {
     const fileUri = await this.getSolutionUri(ctx);
     if (!fileUri) return { ok: false, language: '', cases: [], totalTimeMs: 0, skipped: '未找到对应的代码文件。' };
     await this.saveDocument(fileUri);
@@ -1217,6 +1223,7 @@ export class NuaaOjService implements ProblemPanelHost {
     await this.hydrateFilePack(ctx);
     const isCustom = customInput !== undefined;
     if (ctx.filePack) {
+      if (customFilePack) return this.runFilePackCloudTest(ctx, language, code, onProgress, [customFilePack]);
       if (isCustom) {
         return {
           ok: false,
@@ -1376,9 +1383,11 @@ export class NuaaOjService implements ProblemPanelHost {
     language: string,
     code: string,
     onProgress?: (text: string) => void,
+    override?: FilePackSample[],
   ): Promise<RunResult> {
     const pack = ctx.filePack!;
-    if (!pack.samples.length) {
+    const samples = override && override.length ? override : pack.samples;
+    if (!samples.length) {
       return { ok: false, language, cases: [], totalTimeMs: 0, skipped: '该题为文件包题，但没有公开样例，请直接提交评测。' };
     }
     const interval = Math.max(0, vscode.workspace.getConfiguration('nuaaOj').get<number>('cloudTest.intervalMs', 5500));
@@ -1422,19 +1431,19 @@ export class NuaaOjService implements ProblemPanelHost {
       }
     };
 
-    for (let i = 0; i < pack.samples.length; i++) {
-      const sample = pack.samples[i];
+    for (let i = 0; i < samples.length; i++) {
+      const sample = samples[i];
       const display = filePackSampleToSample(sample);
       if (i > 0 && interval > 0) {
         let left = interval - (Date.now() - lastSubmit);
         while (left > 0) {
-          onProgress?.(`样例 ${i + 1}/${pack.samples.length}：等待限流冷却 ${Math.ceil(left / 1000)}s…`);
+          onProgress?.(`样例 ${i + 1}/${samples.length}：等待限流冷却 ${Math.ceil(left / 1000)}s…`);
           const step = Math.min(500, left);
           await sleep(step);
           left -= step;
         }
       }
-      onProgress?.(`文件包样例 ${i + 1}/${pack.samples.length}：提交云端在线调试…`);
+      onProgress?.(`文件包样例 ${i + 1}/${samples.length}：提交云端在线调试…`);
       let key: string;
       try {
         key = await submitWithRetry(sample);
@@ -1446,7 +1455,7 @@ export class NuaaOjService implements ProblemPanelHost {
         continue;
       }
 
-      onProgress?.(`文件包样例 ${i + 1}/${pack.samples.length}：云端评测中…`);
+      onProgress?.(`文件包样例 ${i + 1}/${samples.length}：云端评测中…`);
       let vo: any;
       const t0 = Date.now();
       while (Date.now() - t0 < 40000) {

@@ -4,10 +4,11 @@ import { ProblemDetail } from './types';
 import { ProblemContext, languageToExtension } from './context';
 import { RunResult } from './runner';
 import { InitialState, renderProblemHtml } from './statement';
+import type { FilePackSample } from './samples';
 
 export interface ProblemPanelHost {
   runTest(ctx: ProblemContext): Promise<RunResult>;
-  runCloudTest(ctx: ProblemContext, onProgress?: (text: string) => void, customInput?: string): Promise<RunResult>;
+  runCloudTest(ctx: ProblemContext, onProgress?: (text: string) => void, customInput?: string, filePackSample?: FilePackSample): Promise<RunResult>;
   submit(ctx: ProblemContext, onProgress: (text: string) => void): Promise<any>;
   changeLanguage(ctx: ProblemContext, language: string): Promise<{ ok: boolean; fileName?: string; language?: string; message?: string }>;
   loadLastAcceptedCode(ctx: ProblemContext): Promise<{ ok: boolean; message?: string; noCode?: boolean; cancelled?: boolean; fileName?: string; language?: string; switched?: boolean }>;
@@ -211,6 +212,14 @@ export class ProblemPanel {
           }
           const input = m.type === 'cloudTestCustom' ? String(m.input ?? '') : undefined;
           const res = await this.host.runCloudTest(this.ctx, (t) => this.postStatus(t), input);
+          this.postTestResult(res);
+          break;
+        }
+        case 'filePackTest': {
+          const sample = m.sample;
+          if (!sample || !sample.inputs) { this.postStatus('文件包测试数据不完整。'); break; }
+          this.postStatus('正在运行文件包自测…');
+          const res = await this.host.runCloudTest(this.ctx, (t) => this.postStatus(t), undefined, sample);
           this.postTestResult(res);
           break;
         }

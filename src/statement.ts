@@ -91,6 +91,31 @@ export function renderProblemHtml(
        </div>`
     : '';
 
+  const filePackSection = ctx.filePack
+    ? `<section class="md" id="filePackSection">
+         <h3>文件包自测</h3>
+         <div class="fp-toolbar">
+           <select id="fpSampleSelect"></select>
+           <button class="mini" id="fpDownloadAll">下载当前样例文件</button>
+           <span class="muted" id="fpMsg"></span>
+         </div>
+         <div class="fp-label">输入文件（默认使用公开样例，可替换为文本/二进制文件）</div>
+         <div id="fpInputs"></div>
+         <div class="fp-label">标准输入</div>
+         <textarea id="fpStdin" placeholder="可选：程序的标准输入（文本）"></textarea>
+         <div class="fp-label">要求输出（默认使用公开样例答案，可替换）</div>
+         <div id="fpExpected"></div>
+         <div style="margin-top:10px"><button id="fpRun">☁ 在线自测</button></div>
+       </section>`
+    : '';
+
+  const customTestSection = ctx.filePack ? '' : `<section class="md">
+  <h3>云端自定义测试</h3>
+  <p class="muted" style="margin:0 0 6px">输入你自己的测试数据（≤1000 字符），点下面按钮在 OJ 服务器上运行当前代码。</p>
+  <textarea id="customInput" placeholder="在此输入自定义输入数据…"></textarea>
+  <div style="margin-top:8px"><button id="btn-cloudcustom">☁ 云端运行自定义输入</button></div>
+</section>`;
+
   const sectionDefs: Array<[string, string, string | undefined]> = [
     ['description', '题目描述', p.description],
     ['input', '输入格式', p.input],
@@ -116,7 +141,14 @@ export function renderProblemHtml(
     hint: absolutize(p.hint || ''),
   }).replace(/</g, '\\u003c');
 
-  const initJson = JSON.stringify({ ...init, isFileIO: ctx.isFileIO, sampleCount: ctx.samples.length }).replace(/</g, '\\u003c');
+  const initJson = JSON.stringify({
+    ...init,
+    isFileIO: ctx.isFileIO,
+    sampleCount: ctx.samples.length,
+    filePack: ctx.filePack
+      ? { samples: ctx.filePack.samples, fileLimit: ctx.filePack.fileLimit }
+      : null,
+  }).replace(/</g, '\\u003c');
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -165,6 +197,11 @@ export function renderProblemHtml(
   .katex-display { overflow-x: auto; overflow-y: hidden; }
   .content pre, pre.io { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.15));
         padding: 8px 10px; border-radius: 4px; overflow-x: auto; white-space: pre; font-family: var(--vscode-editor-font-family, monospace); font-size: 12.5px; }
+  .fp-toolbar { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .fp-label { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 12px 0 5px; }
+  .fp-row { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(170px, 1fr); gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px dashed var(--vscode-panel-border); }
+  .fp-row span { overflow-wrap: anywhere; }
+  #fpStdin { width: 100%; min-height: 58px; box-sizing: border-box; resize: vertical; }
   .sample { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px 12px; margin: 12px 0; }
   .sample-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
   .sample-title { font-weight: 600; }
@@ -223,17 +260,13 @@ ${forbiddenBanner}
 ${fileIoBanner}
 ${filePackBanner}
 ${bodyHtml}
+${filePackSection}
 <section class="md">
   <h3>样例</h3>
   ${samplesHtml}
 </section>
 
-<section class="md">
-  <h3>云端自定义测试</h3>
-  <p class="muted" style="margin:0 0 6px">输入你自己的测试数据（≤1000 字符），点下面按钮在 OJ 服务器上运行当前代码。</p>
-  <textarea id="customInput" placeholder="在此输入自定义输入数据…"></textarea>
-  <div style="margin-top:8px"><button id="btn-cloudcustom">☁ 云端运行自定义输入</button></div>
-</section>
+${customTestSection}
 
 <div id="results">
   <div class="muted">点击上方按钮在此查看测试 / 评测结果。</div>
@@ -267,7 +300,8 @@ ${bodyHtml}
 
   $('btn-test').addEventListener('click', () => vscode.postMessage({ type: 'test' }));
   $('btn-cloudtest').addEventListener('click', () => vscode.postMessage({ type: 'cloudTest' }));
-  $('btn-cloudcustom').addEventListener('click', () => vscode.postMessage({ type: 'cloudTestCustom', input: $('customInput').value }));
+  const cloudCustomBtn = $('btn-cloudcustom');
+  if (cloudCustomBtn) cloudCustomBtn.addEventListener('click', () => vscode.postMessage({ type: 'cloudTestCustom', input: $('customInput').value }));
   $('btn-submit').addEventListener('click', () => vscode.postMessage({ type: 'submit' }));
   $('btn-lastac').addEventListener('click', () => vscode.postMessage({ type: 'loadAc' }));
   $('btn-mysub').addEventListener('click', () => vscode.postMessage({ type: 'openRecords', tab: 'my' }));
@@ -369,6 +403,108 @@ ${bodyHtml}
     }
     html += '<div class="meta" style="margin-top:12px"><a href="' + INIT.baseUrl + '/submission-detail/' + (r.submitId||'') + '">在 OJ 查看提交详情</a></div>';
     setResults(html);
+  }
+
+  // File-pack custom self-test: official samples can be replaced by local text/binary files.
+  const FP = INIT.filePack;
+  function fpAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
+  function fpBytesToB64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function fpB64ToBytes(b64) {
+    const bin = atob(b64 || '');
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function fpB64Text(b64) { try { return new TextDecoder().decode(fpB64ToBytes(b64)); } catch (e) { return ''; } }
+  function fpTextB64(text) { return fpBytesToB64(new TextEncoder().encode(String(text || ''))); }
+  function fpDownload(name, b64) {
+    try {
+      const blob = new Blob([fpB64ToBytes(b64)], { type: 'application/octet-stream' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name || 'download.bin';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    } catch (e) { /* ignore */ }
+  }
+  async function fpFileB64(file) {
+    const buf = await file.arrayBuffer();
+    return fpBytesToB64(new Uint8Array(buf));
+  }
+  function fpRenderSample() {
+    if (!FP || !$('fpSampleSelect')) return;
+    const idx = Number($('fpSampleSelect').value || 0);
+    const sample = FP.samples[idx] || FP.samples[0];
+    if (!sample) return;
+    const inputs = sample.inputs || {};
+    $('fpInputs').innerHTML = Object.keys(inputs).map(function (name) {
+      return '<div class="fp-row"><span>' + escapeHtml(name) + '</span>' +
+        '<button class="mini" data-fp-use="input" data-name="' + fpAttr(name) + '">使用公开样例文件</button>' +
+        '<input type="file" data-fp-input="' + fpAttr(name) + '" data-official="' + fpAttr(inputs[name]) + '"></div>';
+    }).join('') || '<div class="muted">该样例没有输入文件。</div>';
+    $('fpExpected').innerHTML = Object.keys(sample.expected || {}).map(function (name) {
+      return '<div class="fp-row"><span>' + escapeHtml(name) + '</span>' +
+        '<button class="mini" data-fp-use="expected" data-name="' + fpAttr(name) + '">样例答案</button>' +
+        '<input type="file" data-fp-expected="' + fpAttr(name) + '" data-official="' + fpAttr(sample.expected[name]) + '"></div>';
+    }).join('') || '<div class="muted">该样例没有要求输出文件。</div>';
+    $('fpStdin').value = fpB64Text(sample.stdin || '');
+    document.querySelectorAll('[data-fp-input]').forEach(function (inp) {
+      inp.addEventListener('change', function () { if (inp.files && inp.files[0]) delete inp.dataset.official; });
+    });
+    document.querySelectorAll('[data-fp-expected]').forEach(function (inp) {
+      inp.addEventListener('change', function () { if (inp.files && inp.files[0]) delete inp.dataset.official; });
+    });
+  }
+  async function fpCollect(selector) {
+    const out = {};
+    const nodes = document.querySelectorAll(selector);
+    for (const inp of nodes) {
+      const name = inp.getAttribute(selector.slice(1, -1));
+      const f = inp.files && inp.files[0];
+      out[name] = f ? await fpFileB64(f) : (inp.dataset.official || '');
+    }
+    return out;
+  }
+  if (FP && $('filePackSection')) {
+    const sel = $('fpSampleSelect');
+    sel.innerHTML = (FP.samples || []).map(function (s, i) {
+      return '<option value="' + i + '">' + escapeHtml(s.sampleId || ('样例 ' + (i + 1))) + '</option>';
+    }).join('');
+    sel.addEventListener('change', fpRenderSample);
+    $('fpDownloadAll').addEventListener('click', function () {
+      const sample = FP.samples[Number(sel.value || 0)];
+      if (!sample) return;
+      Object.keys(sample.inputs || {}).forEach(function (n) { fpDownload(n, sample.inputs[n]); });
+      Object.keys(sample.expected || {}).forEach(function (n) { fpDownload(n, sample.expected[n]); });
+    });
+    $('fpRun').addEventListener('click', async function () {
+      const sample = FP.samples[Number(sel.value || 0)];
+      if (!sample) return;
+      $('fpMsg').textContent = '读取文件中…';
+      try {
+        const inputs = await fpCollect('[data-fp-input]');
+        const expected = await fpCollect('[data-fp-expected]');
+        const stdin = $('fpStdin').value ? fpTextB64($('fpStdin').value) : (sample.stdin || '');
+        $('fpMsg').textContent = '已提交…';
+        vscode.postMessage({ type: 'filePackTest', sample: {
+          sampleId: sample.sampleId,
+          inputs: inputs,
+          stdin: stdin,
+          expected: expected,
+          outputs: Object.keys(expected),
+          compare: sample.compare || {},
+        }});
+      } catch (e) {
+        $('fpMsg').textContent = '读取文件失败：' + (e && e.message ? e.message : e);
+      }
+    });
+    fpRenderSample();
   }
 
   // Statement sections (Markdown + LaTeX) are rendered by resources/vendor/statement-render.js.
