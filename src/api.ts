@@ -222,7 +222,7 @@ export class OjApi {
       const err = connectionError(e, this.baseUrl, opts.timeoutMs ?? this.timeoutMs);
       if (path.includes('/api/submit-problem') && /超时/.test(err.message)) {
         throw new OjError(
-          '提交请求超时，OJ 安全网关可能拦截了代码中的 SQL 关键词。请检查 waitfor、union select、sleep(、exec(、@@version、or 1=1-- 等关键词；网络正常时可改名后重试。',
+          '提交请求超时（10 秒内未收到 OJ 响应）。这通常不是代码关键词问题，可能是网络、代理或服务器繁忙；请检查连接后重试。若页面明确显示“访问禁止”，才需要按 SQL 关键词处理。',
           undefined,
           undefined,
           true,
