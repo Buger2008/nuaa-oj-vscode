@@ -1498,11 +1498,16 @@ export class NuaaOjService implements ProblemPanelHost {
       const hasExpected = Object.keys(packOut.expected || sample.expected || {}).length > 0;
       if (st === 0 && (!hasExpected || packOut.compared === false)) caseStatus = 'OK';
       const stderrText = stderrArtifact?.base64 ? base64ToText(stderrArtifact.base64) : '';
+      const displayArtifacts: Record<string, any> = {};
+      if (packOut.expected?.['$stdout'] !== undefined || artifacts.$stdout?.size) {
+        displayArtifacts.$stdout = artifacts.$stdout;
+      }
+      Object.assign(displayArtifacts, namedArtifacts);
       cases.push({
         index: i + 1,
         input: display.input,
         expected: formatBase64Files(packOut.expected || sample.expected),
-        actual: formatBase64Files(Object.keys(namedArtifacts).length ? namedArtifacts : artifacts),
+        actual: formatBase64Files(Object.keys(displayArtifacts).length ? displayArtifacts : artifacts),
         stderr: stderrText || vo.stderr || '',
         status: caseStatus,
         timeMs: Number(vo.time ?? packOut.time) || 0,

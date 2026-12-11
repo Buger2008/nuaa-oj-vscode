@@ -360,6 +360,14 @@ async function runFilePackSample(
   const r = await runProcess(command, args, { cwd: sampleDir, stdin, timeoutMs: timeLimitMs + extraMs });
 
   const actualFiles: Record<string, Uint8Array> = {};
+  // File-pack samples may expect the program's stdout/stderr as virtual files,
+  // even though they are not listed in `outputs` (which only names on-disk files).
+  if (r.stdout || sample.expected?.['$stdout'] !== undefined) {
+    actualFiles['$stdout'] = new TextEncoder().encode(r.stdout);
+  }
+  if (sample.expected?.['$stderr'] !== undefined) {
+    actualFiles['$stderr'] = new TextEncoder().encode(r.stderr);
+  }
   for (const name of outputs) {
     try {
       actualFiles[name] = await fs.promises.readFile(path.join(sampleDir, packSafePath(name)));
@@ -369,16 +377,17 @@ async function runFilePackSample(
   }
   const expectedFiles: Record<string, Uint8Array> = {};
   for (const [name, b64] of Object.entries(sample.expected || {})) expectedFiles[name] = base64ToBytes(b64);
+  const compareNames = [...new Set([...outputs, ...Object.keys(sample.expected || {})])];
 
   let status: CaseStatus;
   if (r.spawnError) status = 'RE';
   else if (r.timedOut) status = 'TLE';
   else if (r.code !== 0) status = 'RE';
   else {
-    const statuses = outputs.map((name) => comparePackFile(sample.expected?.[name], actualFiles[name] || new Uint8Array(), sample.compare?.[name]));
+    const statuses = compareNames.map((name) => comparePackFile(sample.expected?.[name], actualFiles[name] || new Uint8Array(), sample.compare?.[name]));
     if (statuses.some((s) => s === 'WA')) status = 'WA';
     else if (statuses.some((s) => s === 'PE')) status = 'PE';
-    else if (!outputs.length || !sample.expected || !Object.keys(sample.expected).length) status = 'OK';
+    else if (!compareNames.length || !sample.expected || !Object.keys(sample.expected).length) status = 'OK';
     else status = 'AC';
   }
 
