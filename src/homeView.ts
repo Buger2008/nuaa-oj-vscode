@@ -597,6 +597,15 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
 
   private async sendContestProblems(cid: number, contest?: any): Promise<void> {
     if (!this.view) return;
+    // The refresh path and tab re-entry call this without a contest object.
+    // Fetch it here so type/status/startTime never fall back to NaN/已结束/时间待定.
+    if (!contest) {
+      try {
+        contest = await this.auth.api.getContestInfo(cid);
+      } catch {
+        /* keep null; rank still renders */
+      }
+    }
     try {
       const probs = await this.auth.api.getContestProblems(cid, true);
       const pids = (probs || []).map((p: any) => Number(p.pid)).filter((n) => Number.isFinite(n) && n > 0);
@@ -1271,6 +1280,14 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
     var s=Math.floor(Number(sec)); var h=Math.floor(s/3600), m=Math.floor((s%3600)/60);
     return h>0 ? (h+'h '+m+'m') : (m>0 ? (m+'m') : (s+'s'));
   }
+  function contestTimeMs(ms){
+    if(ms==null || ms==='' || !Number.isFinite(Number(ms))) return '-';
+    var n=Number(ms);
+    if(n<1000) return Math.floor(n)+'ms';
+    var s=n/1000;
+    if(s<60) return (s<10 ? s.toFixed(1) : Math.floor(s))+'s';
+    return contestDuration(Math.floor(s));
+  }
   function contestPageBar(payload,onPage){
     var total=Number(payload&&payload.total)||0, size=Number(payload&&payload.size)||30;
     var pages=Math.max(1,Number(payload&&payload.pages)||Math.ceil(total/size)||1);
@@ -1410,8 +1427,9 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
     var ranks=rd.items||[];
     if(!ranks.length){ content.appendChild(el('div','empty','暂无排名数据。')); return; }
     var isOI=Number(c.type)===1;
+    var oiCols=isOI?(data.items||[]).map(function(p){return String(p.id);}):[];
     var rtbl=document.createElement('table'); var rthead=document.createElement('thead'); var rhr=document.createElement('tr');
-    var rankCols=isOI?['#','用户','昵称','总分','总用时','学校']:['#','用户','昵称','AC/题数','总用时','学校'];
+    var rankCols=isOI?['#','用户','昵称','总分'].concat(oiCols).concat(['总用时','学校']):['#','用户','昵称','AC/题数','总用时','学校'];
     rankCols.forEach(function(h){ rhr.appendChild(el('th','',h)); }); rthead.appendChild(rhr); rtbl.appendChild(rthead);
     var rtb=document.createElement('tbody');
     ranks.forEach(function(r){
@@ -1419,9 +1437,11 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
       tr.appendChild(el('td','',r.rank===-1?'*':String(r.rank)));
       var tdu=el('td'); var ua=el('a','runid',r.username||''); ua.href='#'; ua.addEventListener('click',function(e){e.preventDefault();vscode.postMessage({type:'openUser',uid:r.uid,username:r.username});}); tdu.appendChild(ua); tr.appendChild(tdu);
       tr.appendChild(el('td','',r.nickname||r.realname||''));
-      if(isOI) tr.appendChild(el('td','',r.score==null?'-':String(r.score)));
-      else tr.appendChild(el('td','',(r.ac||0)+'/'+(r.total||0)));
-      tr.appendChild(el('td','',contestDuration(r.totalTime)));
+      if(isOI){
+        tr.appendChild(el('td','',r.score==null?'-':String(r.score)));
+        oiCols.forEach(function(pid){ var sc=r.submissionInfo&&r.submissionInfo[pid]; tr.appendChild(el('td','',sc==null?'-':String(sc))); });
+      } else tr.appendChild(el('td','',(r.ac||0)+'/'+(r.total||0)));
+      tr.appendChild(el('td','',isOI?contestTimeMs(r.totalTime):contestDuration(r.totalTime)));
       tr.appendChild(el('td','',r.school||''));
       rtb.appendChild(tr);
     });
