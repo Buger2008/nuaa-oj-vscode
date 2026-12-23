@@ -125,6 +125,8 @@ export class NuaaOjService implements ProblemPanelHost {
         problemID: ctx.displayId,
         completeProblemID: true,
         contestID: ctx.cid,
+        beforeContestSubmit: false,
+        containsEnd: true,
       });
     } else {
       page = await this.auth.api.getSubmissionList({
