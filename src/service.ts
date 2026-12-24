@@ -539,27 +539,49 @@ export class NuaaOjService implements ProblemPanelHost {
 
           // Contest folders are named contest-<cid>-<displayId>; their pid and AC status
           // must be resolved per contest, because display ids are scoped to each contest.
-          const byCid = new Map<number, Array<{ name: string; displayId: string }>>();
+          const byCid = new Map<number, Array<{ name: string; displayId: string; pid?: number }>>();
           for (const d of contestDirs) {
             const m = contestRe.exec(d.name);
             if (!m) continue;
-            const cid = Number(m[1]);
-            const displayId = m[2];
+            let cid = Number(m[1]);
+            let displayId = m[2];
+            let metaPid: number | undefined;
+            // The local metadata is authoritative: if /api/get-contest-problem is unavailable
+            // (ended/private contest), the folder's cid/pid still lets us check its AC status.
+            try {
+              const meta = JSON.parse(await fs.promises.readFile(path.join(root, d.name, '.nuaa-oj.json'), 'utf8'));
+              const mc = Number(meta?.cid);
+              const mp = Number(meta?.pid);
+              const md = String(meta?.displayId ?? '');
+              if (Number.isFinite(mc) && mc > 0) cid = mc;
+              if (md) displayId = md;
+              if (Number.isFinite(mp) && mp > 0) metaPid = mp;
+            } catch {
+              /* older folders: use the name */
+            }
             if (!Number.isFinite(cid) || cid <= 0 || !displayId) continue;
             const list = byCid.get(cid) || [];
-            list.push({ name: d.name, displayId });
+            list.push({ name: d.name, displayId, pid: metaPid });
             byCid.set(cid, list);
           }
           for (const [cid, folders] of byCid) {
             if (token.isCancellationRequested) return [];
             progress.report({ message: `检查比赛 ${cid} 的通过状态…` });
             try {
-              const problems = await this.auth.api.getContestProblems(cid, true);
+              let problems: any[] = [];
+              try {
+                problems = (await this.auth.api.getContestProblems(cid, true)) || [];
+              } catch {
+                /* fall back to pid from .nuaa-oj.json */
+              }
               const displayToPid = new Map<string, number>();
-              for (const p of problems || []) {
+              for (const p of problems) {
                 const did = String((p as any).displayId ?? '');
                 const pid = Number((p as any).pid);
                 if (did && Number.isFinite(pid) && pid > 0) displayToPid.set(did, pid);
+              }
+              for (const f of folders) {
+                if (f.pid) displayToPid.set(f.displayId, f.pid);
               }
               const contestPids = Array.from(new Set(displayToPid.values()));
               const contestAc = new Set<number>();
@@ -572,12 +594,42 @@ export class NuaaOjService implements ProblemPanelHost {
                 }
               }
               for (const f of folders) {
-                const pid = displayToPid.get(f.displayId);
+                const pid = f.pid ?? displayToPid.get(f.displayId);
                 if (pid !== undefined && contestAc.has(pid)) acceptedNames.add(f.name);
               }
             } catch {
               // Contest not accessible / removed / no permission: leave its local folders alone.
             }
+          }
+
+          // Training folders are not in the global problem list; use .nuaa-oj.json's pid.
+          const trainingFolders: Array<{ name: string; pid: number }> = [];
+          for (const d of plainDirs) {
+            try {
+              const meta = JSON.parse(await fs.promises.readFile(path.join(root, d.name, '.nuaa-oj.json'), 'utf8'));
+              const pid = Number(meta?.pid);
+              if (meta?.kind === 'training' && Number.isFinite(pid) && pid > 0) trainingFolders.push({ name: d.name, pid });
+            } catch {
+              /* no metadata */
+            }
+          }
+          if (trainingFolders.length) {
+            if (token.isCancellationRequested) return [];
+            const pids = Array.from(new Set(trainingFolders.map((f) => f.pid)));
+            const status = new Map<number, number>();
+            try {
+              for (let i = 0; i < pids.length; i += 300) {
+                const st = await this.auth.api.getUserProblemStatus(pids.slice(i, i + 300), false, undefined, undefined, true);
+                for (const k of Object.keys(st || {})) {
+                  const v: any = (st as any)[k];
+                  const s = v && typeof v === 'object' ? v.status : v;
+                  status.set(Number(k), Number(s));
+                }
+              }
+            } catch {
+              /* leave training folders alone */
+            }
+            for (const f of trainingFolders) if (status.get(f.pid) === 0) acceptedNames.add(f.name);
           }
           if (token.isCancellationRequested) return [];
           return Array.from(acceptedNames).map((name) => path.join(root, name));
